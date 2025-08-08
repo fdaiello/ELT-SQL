@@ -1,0 +1,6 @@
+Inventory   	Cars sold or for sale. Unless explicit required for historical data, should consider only Available cars. Availabe = True
+Aged inventory	Cars that have been in stock for more than 60 days (DATEDIFF from today), are and available
+In the Market	auto_in_market_aim_propensity_score > 750
+Dealerships     dealers
+Prospects       LEADS
+

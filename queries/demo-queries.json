@@ -1,0 +1,478 @@
+[
+    {
+      "query": "Show me aged inventory and customers likely to be in market to buy these vehicles?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH ranked_recommendations AS (\n    SELECT\n        rr.contact_id,\n        rr.make,\n        rr.model,\n        rr.trim,\n        rr.year,\n        rr.vin,\n        rr.price,\n        c.first_name,\n        c.last_name,\n        c.dealer_id, -- Include dealer_id for filtering\n        ic.auto_in_market_aim_propensity_score AS propensity_score,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        ROW_NUMBER() OVER (PARTITION BY rr.contact_id ORDER BY ic.auto_in_market_aim_propensity_score DESC, rr.year DESC) AS rank\n    FROM\n        dgX.recommendations rr\n    JOIN\n        dgX.contacts c ON rr.contact_id = c.contact_id\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id -- Join to include cohort description\n    WHERE\n        ic.auto_in_market_aim_propensity_score > 750  -- Filter for in-market customers, this means high auto_in_market_propensity_score\n        AND rr.price > 0 -- Filter valid recommendations with price\n)\nSELECT\n    contact_id,\n    first_name,\n    last_name,\n    propensity_score,\n    make,\n    model,\n    year,\n    price,\n    trim,\n    vin,\n    economiccohortscode,\n    cohort_description,\n    dealer_id -- Include dealer_id for filtering\nFROM\n    ranked_recommendations\nWHERE\n    rank <= 3  -- Limit to top 3 results per contact\n    AND dealer_id IN (:dealer_ids:)\nORDER BY\n    year ASC,\n    propensity_score DESC,\n    price DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.recommendations",
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "How many cars were sold last year, broken down by brand?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    v.make AS brand,\n    COUNT(*) AS cars_sold\nFROM\n    dgX.sales s\nJOIN\n    dgX.inventory v ON s.vin = v.vin  -- Join to access vehicle details\nWHERE\n    DATE_PART('year', s.date_sold) = DATE_PART('year', CURRENT_DATE) - 1\n    AND dealer_id IN (:dealer_ids:)\nGROUP BY\n    v.make\nORDER BY\n    cars_sold DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.sales",
+        "dgX.inventory"
+      ]
+    },
+    {
+      "query": "Can you break down vehicles by how frequently sold they are by make, model and dealership",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        i.vin,\n        i.make,\n        i.model,\n        d.name AS dealership_name,\n        d.dealer_id as dealer_id,\n        COUNT(s.vin) AS sales_count\n    FROM\n        dgX.sales s -- Sales table in dgX\n    JOIN\n        dgX.inventory i ON s.vin = i.vin -- Join with inventory to get vehicle details\n    JOIN\n        dgX.dealers d ON s.dealer_id = d.dealer_id -- Join with dealers to get dealership names\n    GROUP BY\n        i.vin,\n        i.make,\n        i.model,\n        d.name,\n        d.dealer_id\n    ORDER BY\n        sales_count DESC\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.sales",
+        "dgX.inventory",
+        "dgX.dealers"
+      ]
+    },
+    {
+      "query": "Show me prospects that are interested in Electric cars",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH ranked_customers AS (\n    SELECT\n        c.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        ic.income360_complete,\n        ic.auto_in_market_aim_propensity_score AS propensity_score,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        c.dealer_id, -- Include dealer_id in the SELECT list\n        ROW_NUMBER() OVER (PARTITION BY c.contact_id ORDER BY ic.income360_complete DESC) AS row_num\n    FROM\n        dgX.contacts c -- Contacts table in dgX\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key -- Correct join using consumer_key\n    JOIN\n        ixi.consumers_cartypes cc ON ic.consumer_key = cc.consumer_key -- Linking consumers to their cartypes\n    JOIN\n        ixi.cartypes ct ON cc.cartype_id = ct.id -- Joining cartype details\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id -- Economic cohort details\n    WHERE\n        ct.cartype = 'Electric' -- Filter for Electric cartype\n        AND ic.income360_complete IS NOT NULL -- Ensure income data is available\n        AND ic.auto_in_market_aim_propensity_score > 750 -- Filter for customers in the market\n)\nSELECT *\nFROM (\n    SELECT\n        contact_id,\n        first_name,\n        last_name,\n        email,\n        income360_complete,\n        propensity_score,\n        economiccohortscode,\n        cohort_description,\n        dealer_id\n    FROM\n        ranked_customers\n    WHERE\n        row_num = 1 -- Select only the top result per contact\n    ORDER BY\n        income360_complete DESC\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.consumers_cartypes",
+        "ixi.cartypes",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "Show me a customer who visited my website or service drive in the last 45 days and are currently in the market.",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH recent_pageviews AS (\n    SELECT\n        p.email,\n        MAX(p.date) AS last_visit_date\n    FROM\n        dgX.pageviews p\n    WHERE\n        p.date >= DATEADD(day, -45, CURRENT_DATE) -- Visits in the last 45 days\n    GROUP BY\n        p.email\n),\nin_market_customers AS (\n    SELECT\n        c.consumer_key,\n        c.first_name,\n        c.last_name,\n        c.email,\n        ic.auto_in_market_aim_propensity_score AS propensity_score,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        c.dealer_id, -- Include dealer_id for filtering\n        ROW_NUMBER() OVER (PARTITION BY c.consumer_key ORDER BY ic.auto_in_market_aim_propensity_score DESC) AS row_num\n    FROM\n        dgX.contacts c\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key -- Join using consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id -- Include cohort description\n    WHERE\n        ic.auto_in_market_aim_propensity_score > 750 -- Customers in the market means high propensity score\n)\nSELECT *\nFROM (\n    SELECT\n        imc.consumer_key,\n        imc.first_name,\n        imc.last_name,\n        imc.email,\n        imc.propensity_score,\n        imc.economiccohortscode,\n        imc.cohort_description,\n        rp.last_visit_date,\n        imc.dealer_id\n    FROM\n        in_market_customers imc\n    JOIN\n        recent_pageviews rp ON imc.email ILIKE rp.email -- Case-insensitive email match\n    WHERE\n        imc.row_num = 1 -- Deduplicate by consumer_key\n    ORDER BY\n        rp.last_visit_date DESC\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "How many New Toyota Camry do I have in stock?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT sum(camry_in_stock) as camry_in_stock\nFROM (\n    SELECT\n        dealer_id,\n        COUNT(*) AS camry_in_stock\n    FROM\n        dgX.inventory\n    WHERE\n        make ILIKE 'Toyota'\n        AND model ILIKE 'Camry'\n        AND new_used = 'New'  -- New cars\n        AND available = TRUE  -- Only available cars\n    GROUP BY dealer_id\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.inventory"
+      ]
+    },
+    {
+      "query": "Find customers who would be interested in Toyota Sienna",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH ranked_results AS (\n    SELECT\n        c.contact_id,\n        c.first_name,\n        c.last_name,\n        ic.auto_in_market_aim_propensity_score AS propensity_score,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        r.make,\n        r.model,\n        r.year,\n        r.trim,\n        r.body,\n        ROW_NUMBER() OVER (PARTITION BY c.contact_id ORDER BY ic.auto_in_market_aim_propensity_score DESC) AS rank\n    FROM\n        dgX.recommendations r\n    JOIN\n        dgX.contacts c ON r.contact_id = c.contact_id -- Join recommendations to contacts\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key -- Link contacts to ixi consumers using consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id -- Join to include cohort description\n    WHERE\n        r.make ILIKE 'Toyota'\n        AND r.model ILIKE 'Sienna'\n        AND ic.auto_in_market_aim_propensity_score > 750  -- Filter for in-market customers\n)\nSELECT\n    contact_id,\n    first_name,\n    last_name,\n    propensity_score,\n    make,\n    model,\n    year,\n    trim,\n    body,\n    economiccohortscode,\n    cohort_description\nFROM\n    ranked_results\nWHERE\n    rank = 1  -- Select only the top result per contact_id\nORDER BY\n    propensity_score DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.recommendations",
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "Show all web visitors in the last 90 days who are not already existing in my CRM.",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        p.email,\n        p.date AS last_visit_date,\n        p.browser,\n        p.device,\n        p.os,\n        p.http_referer,\n        p.dealer_id\n    FROM\n        dgX.pageviews p\n    LEFT JOIN\n        dgX.contacts c ON p.email = c.email  -- contacts table is in dgX due to search_path\n    WHERE\n        p.date >= DATEADD(day, -90, CURRENT_DATE)  -- Filter for visitors in the last 90 days\n        AND p.email IS NOT NULL  -- Ensure the email field is not null\n        AND c.email IS NULL  -- Only include emails not found in the contacts table\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:)  -- Add dealer ID constraint\nORDER BY\n    last_visit_date DESC;  -- Sort by the most recent visit",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "dgX.contacts"
+      ]
+    },
+    {
+      "query": "Show me my customers who have visited my website service scheduler page this month",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT DISTINCT\n        c.first_name,\n        c.last_name,\n        c.email,\n        p.dealer_id\n    FROM\n        dgX.pageviews p\n    LEFT JOIN\n        contacts c ON p.email = c.email\n    LEFT JOIN\n        services s ON c.contact_id = s.contact_id\n    WHERE\n        p.http_referer = 'https://www.qoremotors.com/service'  -- Service scheduler page\n        AND p.date > DATEADD(day, -30, CURRENT_DATE)  -- Visits in the last 30 days\n        AND (\n            s.service_date IS NULL  -- No service booked\n            OR s.service_date < DATEADD(day, -90, CURRENT_DATE)  -- Last service booked was more than 90 days ago\n        )\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "dgX.contacts",
+        "dgX.services"
+      ]
+    },
+    {
+      "query": "Show me my customers who have visited my website service scheduler page this month and didn't book an appointment",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT DISTINCT\n        p.email,\n        p.date AS last_visit_date,\n        p.dealer_id\n    FROM\n        dgX.pageviews p\n    LEFT JOIN\n        dgX.contacts c ON p.email = c.email\n    LEFT JOIN\n        dgX.appointments a ON c.contact_id = a.contact_id\n    WHERE\n        p.http_referer = 'https://www.qoremotors.com/service'  -- Service scheduler page\n        AND p.date > DATEADD(day, -30, CURRENT_DATE)  -- Visits in the last 30 days\n        AND (\n            a.appointment_date IS NULL  -- No appointment booked\n            OR a.appointment_date < DATEADD(day, -90, CURRENT_DATE)  -- Last appointment was more than 90 days ago\n        )\n        AND c.email IS NOT NULL  -- Ensure the email exists in the contacts table\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "dgX.contacts",
+        "dgX.appointments"
+      ]
+    },
+    {
+      "query": "Show me my prioritized leads from the past 5 days that are currently ready to buy",
+      "pymodel": {
+        "nlq": "Select leads from lead table. Do NOT join any car recommendations or specially - dg.contacts table, only dg.leads table to be in use. Do NOT add any filters except of for dealer_id and date_in",
+        "sql": "SELECT\n    lead_id,\n    firstname AS first_name,\n    lastname AS last_name,\n    email,\n    phone,\n    date_in,\n    trade_make,\n    trade_model,\n    dealer_id\nFROM\n    dgX.leads\nWHERE\n    TO_DATE(date_in, 'YYYY-MM-DD') >= CURRENT_DATE - INTERVAL '5 days'\n    AND dealer_id IN (:dealer_ids:)\nORDER BY\n    date_in DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "Who are my leads from the past 10 days that are currently ready to buy",
+      "pymodel": {
+        "nlq": "Select leads from lead table, do NOT join any car recommendations or specially - dg.contacts table, only dg.leads table to be in use. Do NOT add any filters except of for dealer_id and date_in",
+        "sql": "SELECT\n    lead_id,\n    firstname AS first_name,\n    lastname AS last_name,\n    email,\n    phone,\n    date_in,\n    trade_make,\n    trade_model,\n    dealer_id,\nFROM\n    dgX.leads\nWHERE\n    TO_DATE(date_in, 'YYYY-MM-DD') >= CURRENT_DATE - INTERVAL '10 days'\n    AND dealer_id IN (:dealer_ids:)\nORDER BY\n    date_in DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "Pull together the list of prioritized leads that are ready to buy",
+      "pymodel": {
+        "nlq": "Select leads from lead table, do not join any car recommendations or specially - dg.contacts table, only dg.leads table to be in use. Do not add any filters except of for dealer_id and date_in",
+        "sql": "SELECT\n    lead_id,\n    firstname AS first_name,\n    lastname AS last_name,\n    email,\n    phone,\n    date_in,\n    trade_make,\n    trade_model,\n    dealer_id,\nFROM\n    dgX.leads\nWHERE\n    TO_DATE(date_in, 'YYYY-MM-DD') >= CURRENT_DATE - INTERVAL '10 days'\n    AND dealer_id IN (:dealer_ids:)\nORDER BY\n    date_in DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "Show me customers that are in market (have high propensity) to buy a car",
+      "pymodel": {
+        "nlq": "Select customers that have hight propensity score. That means that they are already in market to buy a car",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        c.consumer_key,\n        c.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        c.phone,\n        ic.auto_in_market_aim_propensity_score AS market_propensity,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        c.dealer_id\n    FROM\n        dgX.contacts c\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id\n    WHERE\n        ic.auto_in_market_aim_propensity_score > 750\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:)\nORDER BY\n    market_propensity DESC;\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "Pull together a list of customers with a propensity between 200-500 to determine if they'll be in market in 2 months time",
+      "pymodel": {
+        "nlq": "Select customers that have medium propensity score (from 200 to 500). That means that they probably will be in market to buy a car in future.",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        c.consumer_key,\n        c.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        c.phone,\n        ic.auto_in_market_aim_propensity_score AS market_propensity,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        c.dealer_id\n    FROM\n        dgX.contacts c\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id\n    WHERE\n        ic.auto_in_market_aim_propensity_score BETWEEN 200 AND 500\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:)\nORDER BY\n    market_propensity DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts"
+      ]
+    },
+    {
+      "query": "Show me the less aged but used cars from active inventory",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        i.vin,\n        i.stock,\n        i.make,\n        i.model,\n        i.year,\n        i.trim,\n        i.body,\n        i.price,\n        i.date_in_stock,\n        DATEDIFF(day, i.date_in_stock, CURRENT_DATE) AS days_in_stock,\n        i.dealer_id\n    FROM\n        dgX.inventory i\n    WHERE\n        i.new_used = 'Used'  -- Used cars\n        AND i.available = TRUE  -- Only available cars\n        AND i.date_in_stock IS NOT NULL\n    ORDER BY\n        days_in_stock ASC  -- Least aged cars\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.inventory"
+      ]
+    },
+    {
+      "query": "Show me near-term purchasers",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    c.contact_id,\n    d.name AS dealership_name,\n    c.first_name,\n    c.last_name,\n    ic.economiccohortscode,\n    coh.description AS cohort_description,\n    ic.auto_in_market_aim_propensity_score AS propensity_score,\n    c.email,\n    c.phone\nFROM\n    dgX.contacts c\nJOIN\n    dgX.sales s ON c.contact_id = s.contact_id\nJOIN\n    ixi.consumers ic ON c.consumer_key = ic.consumer_key\nLEFT JOIN\n    ixi.cohorts coh ON ic.economiccohortscode = coh.id\nJOIN\n    dgX.dealers d ON c.dealer_id = d.dealer_id\nWHERE\n    dealer_id IN (:dealer_ids:) -- Filter by dealership_id if provided\n    AND (ic.auto_in_market_aim_propensity_score > 350 AND ic.auto_in_market_aim_propensity_score < 750)\nORDER BY\n    ic.auto_in_market_aim_propensity_score DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.contacts",
+        "dgX.sales",
+        "ixi.consumers",
+        "ixi.cohorts",
+        "dgX.dealers"
+      ]
+    },
+    {
+      "query": "Show me users that have declined services during the last month",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH last_month_services AS (    SELECT        sr.service_id,        sr.vin,        sr.failed_service_code,        sr.resolved_by,        sr.weight,        sr.service_date,        s.contact_id,        s.dealer_id,        s.year,        s.make,        s.model,        s.body,        s.trim,        s.service_codes,        s.service_descs,        s.service_price    FROM dgX.mv_service_resolutions AS sr    JOIN dgX.services AS s        ON sr.service_id = s.service_id    WHERE sr.service_date >= date_trunc('month', current_date) - INTERVAL '1 month'        AND sr.service_date < date_trunc('month', current_date)        AND sr.weight < 0.7        AND s.dealer_id IN (:dealer_ids:))SELECT    c.contact_id,    c.dealer_id,    c.name,    c.first_name,    c.last_name,    c.email,    c.phone,    lms.vin,    lms.year,    lms.make,    lms.model,    lms.body,    lms.trim,    lms.service_date,    lms.service_codes,    lms.service_descs,    lms.service_priceFROM last_month_services AS lmsJOIN dgX.contacts AS c    ON lms.contact_id = c.contact_idORDER BY lms.service_date DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.mv_service_resolutions",
+        "dgX.services",
+        "dgX.contacts"
+      ]
+    },
+    {
+      "query": "Show me the most expensive cars in inventory?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT *\nFROM (\n    SELECT\n        dealer_id,\n        vin,\n        make,\n        model,\n        year,\n        price,\n        stock,\n        new_used\n    FROM\n        dgX.inventory\n    WHERE\n        available = TRUE\n    ORDER BY\n        price DESC\n    LIMIT 50\n) AS ai_query\nWHERE dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.inventory"
+      ]
+    },
+    {
+      "query": "How many service customers declined service last month?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH declined_services AS (\n    SELECT\n        s.contact_id,\n        s.service_date,\n        c.first_name,\n        c.last_name,\n        c.email,\n        s.recommended_operation_codes,\n        s.recommendations\n    FROM\n        dgX.services s\n    LEFT JOIN\n        dgX.contacts c ON s.contact_id = c.contact_id\n    WHERE\n        -- Look at last month's data\n        s.service_date >= DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')\n        AND s.service_date < DATE_TRUNC('month', CURRENT_DATE)\n        -- Check for declined recommendations\n        AND s.recommendations IS NOT NULL\n        AND s.recommended_operation_codes IS NOT NULL\n        -- Filter by dealer_id\n        AND s.dealer_id IN (:dealer_ids:)\n)\nSELECT\n    COUNT(DISTINCT contact_id) as total_customers_declining,\n    COUNT(*) as total_declined_services\nFROM\n    declined_services;\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.services",
+        "dgX.contacts"
+      ]
+    },
+    {
+      "query": "How much customesr was paid for all services for the last month?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "-- How much customesr was paid for all services for the last month?\nWITH monthly_service_totals AS (\n    SELECT\n        s.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        SUM(s.service_price) as total_service_cost,\n        COUNT(DISTINCT s.service_id) as number_of_services\n    FROM\n        dgX.services s\n    LEFT JOIN\n        dgX.contacts c ON s.contact_id = c.contact_id\n    WHERE\n        -- Filter for last month\n        s.service_date >= DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')\n        AND s.service_date < DATE_TRUNC('month', CURRENT_DATE)\n        -- Ensure we only count completed services\n        AND s.service_price IS NOT NULL\n    GROUP BY\n        s.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email\n)\nSELECT\n    -- Summary statistics\n    COUNT(DISTINCT contact_id) as total_customers,\n    SUM(total_service_cost) as total_revenue,\n    AVG(total_service_cost) as average_revenue_per_customer,\n    SUM(number_of_services) as total_services,\n    AVG(number_of_services) as average_services_per_customer\nFROM\n    monthly_service_totals;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.services",
+        "dgX.contacts"
+      ]
+    },
+    {
+      "query": "How many oil changes for the last week?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH oil_changes AS (\n    SELECT\n        s.service_id,\n        s.service_date,\n        s.contact_id,\n        s.vin,\n        s.service_codes,\n        s.service_descs,\n        s.ro_number,\n        s.service_price\n    FROM\n        dgX.services s\n    WHERE\n        -- Filter for last week\n        s.service_date >= CURRENT_DATE - INTERVAL '7 days'\n        AND s.service_date < CURRENT_DATE\n        -- Look for oil change services\n        AND (\n            LOWER(s.service_descs) LIKE '%oil change%'\n            OR LOWER(s.service_codes) LIKE '%oil%'\n            OR EXISTS (\n                SELECT 1\n                FROM dgX.service_service_codes ssc\n                JOIN dgX.service_codes sc ON ssc.service_code = sc.service_code\n                WHERE ssc.service_id = s.service_id\n                AND LOWER(sc.service_desc) LIKE '%oil change%'\n            )\n        )\n        AND s.dealer_id IN (:dealer_ids:)\n)\nSELECT\n    COUNT(*) as total_oil_changes,\n    COUNT(DISTINCT contact_id) as unique_customers,\n    COUNT(DISTINCT vin) as unique_vehicles,\n    AVG(service_price) as avg_oil_change_price\nFROM\n    oil_changes;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.services",
+        "dgX.service_service_codes",
+        "dgX.service_codes"
+      ]
+    },
+    {
+      "query": "How many oil changes for the last week? +how much did they pay?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH oil_changes AS (\n    SELECT\n        s.service_id,\n        s.service_date,\n        s.contact_id,\n        c.first_name,\n        c.last_name,\n        s.vin,\n        s.service_codes,\n        s.service_descs,\n        s.ro_number,\n        s.service_price,\n        s.total_sale,\n        s.total_parts_sale,\n        s.labor_bill_rate\n    FROM\n        dgX.services s\n    LEFT JOIN\n        dgX.contacts c ON s.contact_id = c.contact_id\n    WHERE\n        -- Filter for last week\n        s.service_date >= CURRENT_DATE - INTERVAL '7 days'\n        AND s.service_date < CURRENT_DATE\n        -- Look for oil change services\n        AND (\n            LOWER(s.service_descs) LIKE '%oil change%'\n            OR LOWER(s.service_codes) LIKE '%oil%'\n            OR EXISTS (\n                SELECT 1\n                FROM dgX.service_service_codes ssc\n                JOIN dgX.service_codes sc ON ssc.service_code = sc.service_code\n                WHERE ssc.service_id = s.service_id\n                AND LOWER(sc.service_desc) LIKE '%oil change%'\n            )\n        )\n        -- Ensure service was completed\n        AND s.ro_status = 'CLOSED'\n)\nSELECT\n    -- Count metrics\n    COUNT(*) as total_oil_changes,\n    COUNT(DISTINCT contact_id) as unique_customers,\n    COUNT(DISTINCT vin) as unique_vehicles,\n\n    -- Payment metrics\n    SUM(CAST(service_price AS numeric)) as total_revenue,\n    AVG(CAST(service_price AS numeric)) as avg_oil_change_price,\n    MIN(CAST(service_price AS numeric)) as min_oil_change_price,\n    MAX(CAST(service_price AS numeric)) as max_oil_change_price,\n\n    -- Additional revenue details\n    SUM(CAST(total_parts_sale AS numeric)) as total_parts_revenue,\n    AVG(CAST(labor_bill_rate AS numeric)) as avg_labor_rate\nFROM\n    oil_changes;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.services",
+        "dgX.contacts",
+        "dgX.service_service_codes",
+        "dgX.service_codes"
+      ]
+    },
+    {
+      "query": "Create a list of customers who are in market and looking to buy a new KIA. Provide me a spreadsheet with customer name, email, phone and propensity score",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH ranked_results AS (\n    SELECT\n        c.contact_id,\n        c.first_name,\n        c.last_name,\n        ic.auto_in_market_aim_propensity_score AS propensity_score,\n        ic.economiccohortscode,\n        coh.description AS cohort_description,\n        r.make,\n        r.model,\n        r.year,\n        r.trim,\n        r.body,\n        r.stock AS stock_number,\n        i.new_used AS vehicle_condition,\n        ROW_NUMBER() OVER (PARTITION BY c.contact_id ORDER BY ic.auto_in_market_aim_propensity_score DESC) AS rank\n    FROM\n        dgX.recommendations r\n    JOIN\n        dgX.contacts c ON r.contact_id = c.contact_id\n    JOIN\n        ixi.consumers ic ON c.consumer_key = ic.consumer_key\n    LEFT JOIN\n        ixi.cohorts coh ON ic.economiccohortscode = coh.id\n    JOIN\n        dgX.inventory i ON r.vin = i.vin\n    WHERE\n        r.make ILIKE 'KIA'\n        AND i.new_used = 'New' -- Filter for new vehicles\n        AND ic.auto_in_market_aim_propensity_score > 750 -- Filter for in-market customers\n)\nSELECT\n    contact_id,\n    first_name,\n    last_name,\n    propensity_score,\n    make,\n    model,\n    year,\n    trim,\n    body,\n    stock_number,\n    vehicle_condition,\n    economiccohortscode,\n    cohort_description\nFROM\n    ranked_results\nWHERE\n    rank = 1 -- Select only the top result per contact_id\nORDER BY\n    propensity_score DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.recommendations",
+        "dgX.contacts",
+        "ixi.consumers",
+        "ixi.cohorts",
+        "dgX.inventory"
+      ]
+    },
+    {
+      "query": "Pull together a list of in market customers from my website that visited multiple times",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH visit_counts AS (\n    SELECT\n        pv.email,\n        COUNT(*) AS visit_count,\n        ic.auto_in_market_aim_propensity_score AS propensity_score\n    FROM\n        dgX.pageviews pv\n    JOIN\n        ixi.emails ie ON pv.email = ie.email -- Link pageviews to ixi emails\n    JOIN\n        ixi.consumers ic ON ie.consumer_key = ic.consumer_key -- Link emails to consumers\n    WHERE\n        ic.auto_in_market_aim_propensity_score > 750 -- In-market customers\n        AND dealer_id IN (:dealer_ids:) -- Dealer ID filter\n    GROUP BY\n        pv.email, ic.auto_in_market_aim_propensity_score\n    HAVING\n        COUNT(*) > 1 -- Customers with multiple visits\n)\nSELECT\n    email,\n    visit_count,\n    propensity_score\nFROM\n    visit_counts\nORDER BY\n    visit_count DESC, propensity_score DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "ixi.emails",
+        "ixi.consumers"
+      ]
+    },
+    {
+      "query": "Show me a list of in market customers from my website that visited multiple times",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH visit_counts AS (\n    SELECT\n        pv.email,\n        COUNT(*) AS visit_count,\n        ic.auto_in_market_aim_propensity_score AS propensity_score\n    FROM\n        dgX.pageviews pv\n    JOIN\n        ixi.emails ie ON pv.email = ie.email -- Link pageviews to ixi emails\n    JOIN\n        ixi.consumers ic ON ie.consumer_key = ic.consumer_key -- Link emails to consumers\n    WHERE\n        ic.auto_in_market_aim_propensity_score > 750 -- In-market customers\n        AND dealer_id IN (:dealer_ids:) -- Dealer ID filter\n    GROUP BY\n        pv.email, ic.auto_in_market_aim_propensity_score\n    HAVING\n        COUNT(*) > 1 -- Customers with multiple visits\n)\nSELECT\n    email,\n    visit_count,\n    propensity_score\nFROM\n    visit_counts\nORDER BY\n    visit_count DESC, propensity_score DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.pageviews",
+        "ixi.emails",
+        "ixi.consumers"
+      ]
+    },
+    {
+      "query": "Can you provide a list of service customers who haven't been in for 18-24 months?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "WITH last_service AS (\n    SELECT\n        s.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        c.phone,\n        MAX(s.service_date) as last_service_date,\n        COUNT(*) as total_services\n    FROM\n        dgX.services s\n    JOIN\n        dgX.contacts c ON s.contact_id = c.contact_id\n    WHERE\n        s.contact_id IS NOT NULL\n    GROUP BY\n        s.contact_id,\n        c.first_name,\n        c.last_name,\n        c.email,\n        c.phone\n)\nSELECT\n    ls.contact_id,\n    ls.first_name,\n    ls.last_name,\n    ls.email,\n    ls.phone,\n    ls.last_service_date,\n    ls.total_services,\n    DATEDIFF(month, ls.last_service_date, CURRENT_DATE) as months_since_last_service\nFROM\n    last_service ls\nWHERE\n    (DATEDIFF(month, ls.last_service_date, CURRENT_DATE) BETWEEN 18 AND 24)\n    AND s.dealer_id IN (:dealer_ids:)\nORDER BY\n    ls.last_service_date DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.services",
+        "dgX.contacts"
+      ]
+    },
+    {
+      "query": "Which sales agents are generating the most sales?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    primary_salesperson AS agent_name,\n    COUNT(*) AS leads_generated\nFROM\n    dgX.leads\nWHERE\n    dealer_id IN (:dealer_ids:)\nGROUP BY\n    primary_salesperson\nORDER BY\n    leads_generated DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "How many leads did I get versus how many sales?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    COUNT(*) AS total_leads,\n    SUM(CASE WHEN status = 'Sold' THEN 1 ELSE 0 END) AS total_sales\nFROM\n    dgX.leads\nWHERE\n    dealer_id IN (:dealer_ids:);\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "What types of vehicles are getting the most leads?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    voi_make_1 AS vehicle_make,\n    voi_model_1 AS vehicle_model,\n    COUNT(*) AS leads_count\nFROM\n    dgX.leads\nWHERE\n    dealer_id IN (:dealer_ids:) AND\n    voi_make_1 IS NOT NULL\n    AND voi_model_1 IS NOT NULL\n    AND voi_make_1 != 'NULL'\n    AND voi_model_1 != 'NULL'\nGROUP BY\n    voi_make_1, voi_model_1\nORDER BY\n    leads_count DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "Which marketing channels are driving the most high-quality leads?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    source AS marketing_channel,\n    subsource AS sub_channel,\n    COUNT(*) AS high_quality_leads_count\nFROM\n    dgX.leads\nWHERE\n    dealer_id IN (:dealer_ids:) AND\n    status IN ('Sold')\nGROUP BY\n    source, subsource\nORDER BY\n    high_quality_leads_count DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "Are there any leads that have gone stale and need follow-up?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    lead_id,\n    firstname,\n    lastname,\n    source AS marketing_channel,\n    status,\n    date_in,\n    date_close\nFROM\n    dgX.leads\nWHERE\n    dealer_id IN (:dealer_ids:) AND\n    status NOT IN ('Sold')\n    AND (\n        (date_close IS NULL AND CURRENT_DATE - TO_DATE(date_in, 'YYYY-MM-DD') > 7) OR\n        (date_close IS NOT NULL AND CURRENT_DATE - TO_DATE(date_close, 'YYYY-MM-DD') > 7)\n    )\nORDER BY\n    date_in DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.leads"
+      ]
+    },
+    {
+      "query": "How many quotes did I offer versus how many sales I got?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    COUNT(*) AS total_quotes,\n    SUM(CASE WHEN sold = true THEN 1 ELSE 0 END) AS total_sales\nFROM\n    dgX.quotes\nWHERE\n    dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.quotes"
+      ]
+    },
+    {
+      "query": "Which agents are doing the most quotes?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    deskmanager AS agent_name,\n    COUNT(*) AS quotes_count\nFROM\n    dgX.quotes\nWHERE\n    dealer_id IN (:dealer_ids:)\nGROUP BY\n    deskmanager\nORDER BY\n    quotes_count DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.quotes"
+      ]
+    },
+    {
+      "query": "Which vehicles are getting the most quotes?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    vehiclemake AS vehicle_make,\n    vehiclemodel AS vehicle_model,\n    COUNT(*) AS quotes_count\nFROM\n    dgX.quotes\nWHERE\n    dealer_id IN (:dealer_ids:) AND\n    vehiclemake IS NOT NULL AND vehiclemake != 'NULL'\n    AND vehiclemodel IS NOT NULL AND vehiclemodel != 'NULL'\nGROUP BY\n    vehiclemake, vehiclemodel\nORDER BY\n    quotes_count DESC;\n",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.quotes"
+      ]
+    },
+    {
+      "query": "Which sales agents are the most effective at converting quotes to sales?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    deskmanager AS agent_name,\n    COUNT(*) AS total_quotes,\n    SUM(CASE WHEN sold = true THEN 1 ELSE 0 END) AS total_sales,\n    ROUND(100.0 * SUM(CASE WHEN sold = true THEN 1 ELSE 0 END) / COUNT(*), 2) AS conversion_rate\nFROM\n    dgX.quotes\nWHERE\n    dealer_id IN (:dealer_ids:)\nGROUP BY\n    deskmanager\nORDER BY\n    conversion_rate DESC, total_sales DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.quotes"
+      ]
+    },
+    {
+      "query": "How many calls and emails was made each of last four weeks?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    DATE_TRUNC('week', TO_DATE(datecompleted, 'YYYY-MM-DD')) AS week_start,\n    SUM(CASE WHEN LOWER(comments) LIKE '%call%' THEN 1 ELSE 0 END) AS total_calls,\n    SUM(CASE WHEN LOWER(comments) LIKE '%email%' THEN 1 ELSE 0 END) AS total_emails\nFROM\n    dgX.activities\nWHERE\n    dealer_id IN (:dealer_ids:) AND\n    datecompleted IS NOT NULL\n    AND TO_DATE(datecompleted, 'YYYY-MM-DD') >= CURRENT_DATE - INTERVAL '28 days'\nGROUP BY\n    DATE_TRUNC('week', TO_DATE(datecompleted, 'YYYY-MM-DD'))\nORDER BY\n    week_start DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.activities"
+      ]
+    },
+    {
+      "query": "What are the top agents closing different activities?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    completedby AS agent_name,\n    COUNT(*) AS total_activities_completed\nFROM\n    dgX.activities\nWHERE\n    dealer_id IN (:dealer_ids:)\nGROUP BY\n    completedby\nORDER BY\n    total_activities_completed DESC;",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.activities"
+      ]
+    },
+    {
+      "query": "How many cars did we sold last month?",
+      "pymodel": {
+        "nlq": "",
+        "sql": "SELECT\n    COUNT(*) AS cars_sold_last_month\nFROM\n    dgX.sales\nWHERE\n    date_sold >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month'\n    AND date_sold < DATE_TRUNC('month', CURRENT_DATE)\n    AND dealer_id IN (:dealer_ids:);",
+        "sampling_sql": ""
+      },
+      "table_names": [
+        "dgX.sales"
+      ]
+    }
+  ]

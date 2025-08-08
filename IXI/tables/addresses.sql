@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS ixi.addresses (
+    consumer_key bigint ENCODE az64,
+    address character varying(256) ENCODE lzo,
+    house_number character varying(256) ENCODE lzo,
+    predirectional character varying(256) ENCODE bytedict,
+    street_name character varying(256) ENCODE lzo,
+    street_suffix character varying(256) ENCODE bytedict,
+    post_direction character varying(256) ENCODE lzo,
+    unit_type character varying(256) ENCODE bytedict,
+    unit_number character varying(256) ENCODE lzo,
+    city_name character varying(256) ENCODE lzo,
+    state_abbreviation character varying(256) ENCODE bytedict,
+    zip bigint ENCODE az64,
+    z4 bigint ENCODE az64,
+    delivery_point_code bigint ENCODE az64,
+    delivery_point_validation character varying(256) ENCODE lzo,
+    carrier_route character varying(256) ENCODE lzo,
+    fips_code bigint ENCODE az64,
+    z4_type character varying(256) ENCODE bytedict,
+    transaction_date DATE
+) DISTSTYLE EVEN;
