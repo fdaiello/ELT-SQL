@@ -35,23 +35,7 @@ Each Dealer Group will have its own schema, named DGx, where x is the ID of the 
 ### DG Stored procedures
 
 This procedures will be used to create a new schema, and to denormalize tables, getting data from other tables and saving redundant information to improve queries performance.
-
-## Luther
-
-This schema contains raw data imported from Luther Postgresql.
-
-### Tables
-* customers
-* dealerships
-* inventory
-* sales
-* services
-* vehicles
-
-### Luther Stored Procedures
  
-Luther schema contains raw data imported from Luther's Posgres database.  
-The stored procedures are used to read raw data, adjust, and ingest into DG schema, in a better way to be queried.  
 
 ## Pixl
 
